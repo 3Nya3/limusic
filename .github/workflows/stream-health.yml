@@ -21,6 +21,11 @@ name: Stream health
 # being read. What stays here is everything that answers the same from any IP, and the most
 # valuable of those is the cipher registry check, which goes stale within hours of a rotation.
 #
+# A FAILURE IS ASKED AGAIN FROM A SECOND RUNNER, and only a second failure turns the run red. From
+# 2026-12-19 YouTube answered some runners 403 on `/next` while `/search` and `/browse` still worked
+# there: 3 red runs out of 44 on one commit, with green runs in between. A new job is a new
+# machine, normally with another address. A real change fails on both, so it still goes red.
+#
 # NEVER BLOCKS A MERGE. There is no `pull_request` or `push` trigger on purpose: a third party's
 # availability must not be able to stop work landing.
 #
@@ -50,7 +55,9 @@ jobs:
   live:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    steps:
+    outputs:
+      suite: ${{ steps.suite.outcome }}
+    steps: &steps
       # `cargo test` compiles dependency build scripts, which run as this job. Without this
       # `actions/checkout` leaves GITHUB_TOKEN in `.git/config` for them to read. Nothing
       # here pushes, so the credential has no reason to stay.
@@ -74,6 +81,9 @@ jobs:
       # reason in the header: they are bot-challenged from any runner IP. They are the two
       # `scripts/stream-health-local.sh` runs, so keep the two lists in step if either name moves.
       - name: Live extraction suite
+        id: suite
+        # The first runner's verdict only decides whether `second-runner` asks again.
+        continue-on-error: ${{ github.job == 'live' }}
         run: >-
           cargo test -p innertube --features integration-tests --
           --nocapture --skip rustypipe_url_streams_to_the_end
@@ -85,3 +95,10 @@ jobs:
           echo "::notice::A red run usually means YouTube changed something, not that a commit broke."
           echo "::notice::cipher_registries red: YouTube rotated player.js and the registries are behind."
           echo "::notice::Whether a track still streams is not answered here: scripts/stream-health-local.sh."
+
+  second-runner:
+    needs: live
+    if: needs.live.outputs.suite == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps: *steps
